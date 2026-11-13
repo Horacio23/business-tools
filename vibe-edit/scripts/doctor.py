@@ -45,11 +45,12 @@ def main() -> None:
 
     ff = shutil.which("ffmpeg") and shutil.which("ffprobe")
     line(bool(ff), "ffmpeg + ffprobe on PATH",
-         "brew install ffmpeg" if mac else "winget install Gyan.FFmpeg (then open a new terminal)")
+         "brew install ffmpeg-full && brew link --force ffmpeg-full" if mac else "winget install Gyan.FFmpeg (then open a new terminal)")
     if ff:
         filt = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
         line(" subtitles " in filt, "ffmpeg has libass (burned captions)",
-             "install an ffmpeg build with libass (Homebrew's ffmpeg and gyan.dev 'full' builds have it)")
+             "Mac: brew install ffmpeg-full && brew link --force ffmpeg-full (Homebrew's plain ffmpeg formula "
+             "no longer builds libass). Windows: a gyan.dev 'full' build has it")
 
     key = None
     if KEY_FILE.exists():

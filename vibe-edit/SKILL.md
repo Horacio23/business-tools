@@ -34,7 +34,9 @@ cut-out model (for the text-behind-the-head hook), the agency brand profile, its
 prints the fix for anything missing. The cut-out model is a one-time 176 MB download (MIT, rembg's GitHub
 releases): ask the user before running the command doctor prints. Until it's there, `depth` hooks fall
 back to the two-tier hook on their own.
-- **Mac:** `brew install uv ffmpeg`.
+- **Mac:** `brew install uv ffmpeg-full`, then `brew link --force ffmpeg-full`. Homebrew's plain
+  `ffmpeg` formula no longer builds libass, so captions cannot be burned with it; `ffmpeg-full`
+  (homebrew/core, keg-only) has libass, fontconfig and freetype.
 - **Windows:** `winget install astral-sh.uv Gyan.FFmpeg`.
 
 `git pull` the vault first so the profile is there. The ElevenLabs key is the one thing to re-enter by
