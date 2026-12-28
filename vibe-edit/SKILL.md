@@ -1,6 +1,6 @@
 ---
 name: vibe-edit
-description: Edit talking-head videos into finished, on-brand vertical reels (9:16) by conversation. It transcribes, picks the strongest moments, cuts pauses, fillers and dead air, frames the face, punches in on cuts, burns word-by-word captions, adds a hook title (including big text behind the speaker's head), B-roll cutaways, sound effects and an end card, mixes ducked music to -14 LUFS, then runs 6 quality gates before showing anything. Looks come from named styles (punch, karaoke, serenity, serenity-bold, serenity-naples) worn by any brand profile; punch (big colored key words, zoom cut every few seconds, text-behind-the-head hook, whooshes and pops) is the agency default. Use it whenever the user wants a video edited, cut, captioned or turned into reels, shorts or TikToks: "edit this video", "make clips from this", "turn this into reels", "add subtitles", "cut the pauses", "polish this reel", "do it in the serenity style", "edit this in Punch", "edita este video", "hazme reels de esto", "ponle subtítulos", "con el estilo de Serenity". Covers the agency's own content and client footage (med spas, salons). Also use it for changes to a clip already made ("captions bigger", "different song", "cut that line", "other style"), and for making a new style from someone's finished videos.
+description: Edit talking-head videos into finished, on-brand vertical reels (9:16) by conversation. It transcribes, picks the strongest moments, cuts pauses, fillers and dead air, frames the face, punches in on cuts, burns word-by-word captions, adds a hook title (including big text behind the speaker's head), B-roll cutaways, sound effects and an end card, mixes ducked music to -14 LUFS, then runs 6 quality gates before showing anything. Looks come from named styles (punch, talking-head, green-screen, karaoke, serenity, serenity-bold, serenity-naples) worn by any brand profile; punch (big colored key words, zoom cut every few seconds, text-behind-the-head hook, whooshes and pops) is the agency default. Use it whenever the user wants a video edited, cut, captioned or turned into reels, shorts or TikToks: "edit this video", "make clips from this", "turn this into reels", "add subtitles", "cut the pauses", "polish this reel", "do it in the serenity style", "edit this in Punch", "talking head style", "green screen over this article", "edita este video", "hazme reels de esto", "ponle subtítulos", "con el estilo de Serenity". Covers the agency's own content and client footage (med spas, salons). Also use it for changes to a clip already made ("captions bigger", "different song", "cut that line", "other style"), and for making a new style from someone's finished videos.
 ---
 
 # Vibe Edit
@@ -22,6 +22,7 @@ Human-facing docs (how-to, rules, brand profiles) are in the business vault: "Vi
 | Brand profile (a client) | `~/Claude/Clients/<client>/video-style.json` (+ `music/`, `fonts/` beside it). Serenity has two: `video-style.json` (Miami) and `video-style-naples.json`, with assets in `video-brand/` |
 | Styles (looks) | `styles/<name>.json` in this skill: [references/styles.md](references/styles.md) |
 | Project (own content) | `~/Claude/Videos/<YYYY-MM-DD>-<slug>/work/` and `/deliver/` |
+| Project (own content, Mac) | `~/Documents/Video Editing/`: raw files in `01 Raw/`, work in `02 Work/<shoot date>/<NN-slug>/work/`, finished reels in `05 Output/<shoot date>/<NN-slug>/` (folder README in the vault: `machine/vibe-edit/`) |
 | Project (client) | `~/Claude/Clients/<client>/videos/<YYYY-MM-DD>-<slug>/work/` and `/deliver/` |
 | ElevenLabs key (optional) | `~/.config/vibe-edit/keys.env`, line `ELEVENLABS_API_KEY=sk_...` (per computer, never in git) |
 
@@ -65,6 +66,8 @@ The **style** is the look, separate from the brand ([references/styles.md](refer
 | Style | In one line |
 |---|---|
 | `punch` | **Cyber Popular's default**: word-by-word captions, numbers and stressed words big in cyan with a blue glow, a **depth hook** (giant word rising from behind the head), zoom cut every ~3 s or at each new sentence, whooshes on zoom cuts and pops on key words, everything inside Meta's ad safe zone, no end card |
+| `talking-head` | full frame, **section titles** in a white box at the top that change with each point, subtitles under the chin, zoom cuts (the user's pick for the agency's own reels, Dec 2026) |
+| `green-screen` | the speaker cut out small over a **report or article page** that moves to each point; no real green screen needed; the conclusion goes back on camera |
 | `karaoke` | big captions, active word in colour, boxed hook (the fallback when a profile names no style) |
 | `serenity` | small white captions at chest height + one italic-serif key word, B-roll, gold-logo end card |
 | `serenity-bold` | same, key word in big bold sans |
@@ -89,6 +92,42 @@ With an `sk_` ElevenLabs key saved it uses Scribe, which is verbatim: it keeps "
 builder can cut them, and it labels speakers. Without a key it runs faster-whisper locally, for free.
 Read `<stem>.transcript.md`: each line is `[w12-w31 | 3.20-8.90] text`, with fillers in `{braces}`.
 Exact word times are in `<stem>.words.tsv`.
+
+### 3b. Raw recordings with retakes (`talking-head` and `green-screen` reels)
+A camera file is mostly retakes, so cut the kept takes out first and only clean and blur those. `W` is the
+project's `work` folder.
+1. **Read the raw transcript for instructions.** The speaker leaves notes on camera ("hook one", "ignore
+   that", "this is the green-screen one"): follow them. Keep the **last** take of every line that is said
+   again or rephrased. Two recorded hooks = two clips (A, B) with the same body.
+2. **Cut the takes** (word numbers from the RAW transcript), then number the new transcript:
+   ```
+   uv run scripts/make_selects.py "<raw>.mp4" "W/transcripts/<raw>.json" "W" "[[10,23],[26,40]]"
+   uv run scripts/pack.py "W/transcripts/selects.json"
+   ```
+   From here on, every word number comes from `selects.transcript.md`. Fix misheard words in `selects.json`
+   by changing `text` only, so the numbering holds.
+3. **Clean the voice** with Descript Studio Sound, audio only, when the Descript connector is there (its video
+   exports are 720p with a watermark). `import_media` for `W/orig.wav` (direct upload: `content_type`
+   `audio/wav` + `file_size`), `curl -X PUT` with `Content-Type: application/octet-stream`, `wait_for_job`;
+   `prompt_project_agent`: "Apply Studio Sound to the whole recording. Do not cut or change anything else.";
+   `publish_project` as Audio, `access_level` **private**; download, convert to `W/studio-sound.wav`, and check
+   it lines up with `orig.wav`. No Descript: use `orig.wav` and say so.
+4. **Make the picture:**
+   - `talking-head`: `uv run scripts/bg_blur.py "W/selects.mp4" "W/source-clean.mov" --audio "W/studio-sound.wav"`.
+     Always the full frame: never shrink the shot inside a blurred border. The default strength (0.1) matches
+     Descript's blur.
+   - `green-screen`:
+     1. `page_image.py` turns the page into one tall picture, with client names and logos blurred. **Look at
+        the whole picture**: no name may be readable.
+     2. `green_screen.py` puts the speaker over it. Write `shots.json`: one entry per point, on the word where
+        it is mentioned, changing the speaker's side each time.
+     3. `splice_ending.py` puts the conclusion back on camera, full frame, when the page has nothing to show
+        for it. Give those segments `zoom` (1.0 / 1.12), `caption_y` (about 1518) and a section title with the
+        conclusion.
+5. In `plan.json`: `source` = the file from step 4, `transcript` = `selects.json`, plus
+   - `titles`: `[{"at_word": 0, "text": "..."}]`, one per point; `"text": ""` ends a title early;
+   - `callouts`: a figure said in words shown as big digits, a moment early and held
+     (`{"words": [163, 164], "text": "7,000", "from_word": 161, "through_word": 167}`).
 
 ### 4. Pick and propose (don't cut yet)
 Read [references/editing-rules.md](references/editing-rules.md) and apply it: payoff first, cold-viewer

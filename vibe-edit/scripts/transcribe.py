@@ -1,6 +1,8 @@
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.10,<3.13"
 # dependencies = ["requests", "faster-whisper"]
+# # capped: faster-whisper pulls ctranslate2 + onnxruntime, whose newest wheels stop at cp312.
+# # Without the cap uv picks the newest CPython and resolution fails.
 # ///
 """Word-level transcript of a video (cached).
 

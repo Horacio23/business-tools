@@ -17,13 +17,19 @@ plan.json:
   "clips": [
     {"slug": "3-sistemas", "hook_title": "3 sistemas que ...", "purpose": "organic",
      "segments": [{"words": [0, 41]}, {"start": 20.5, "end": 31.0}],
+                                 # a segment may also set "zoom": 1.12 (fixed, overrides punch/rhythm) and
+                                 # "caption_y": 1518 (its captions' centre), e.g. a talking-head ending
+                                 # spliced into a green-screen reel
      "music": "auto",            # "auto" | "none" | "<file path>"
      "style": "serenity-bold",   # optional per clip (render the same cut in two looks)
      "emphasis": [12, 27],       # reveal styles: source word ids set big (+ numbers if the style says so);
                                  # "auto" (default: numbers + the style's pick rule) | "none"
      "hook_kind": "depth",       # optional: override the style's hook ("depth" | "two-tier" | "box")
      "sfx": "none",              # optional: no sound effects on this clip (styles with sfx.enabled)
-     "broll": [{"file": "C:/.../laser.mp4", "at_word": 14, "seconds": 2.0, "from": 0.0}]}
+     "broll": [{"file": "C:/.../laser.mp4", "at_word": 14, "seconds": 2.0, "from": 0.0}],
+     "callouts": [{"words": [163, 164], "text": "7,000", "lead": 0.4, "from_word": 161, "through_word": 167}]}
+                                 # reveal styles: the said words ("siete mil") become ONE big key word with
+                                 # this text, popping in `lead` s early and held while from..through is said
   ]
 }
 
@@ -286,7 +292,8 @@ def reveal_half(cap: dict) -> float:
 
 def crop_filter(W: int, H: int, face: dict, zoom: float, anchor: str = "face") -> tuple[str, tuple[int, int, int, int]]:
     """Face-centred 9:16 crop. A punch-in normally grows around the face centre; anchor="head_top" grows
-    around the top of the head instead, so the head never rises into captions placed above it."""
+    around the top of the head instead, so the head never rises into captions placed above it; anchor="chin"
+    grows around the chin, so the chin never drops into captions placed under it."""
     if W / H > OUT_W / OUT_H:  # wider than 9:16 -> crop width
         cw, ch = H * OUT_W / OUT_H, H
     else:
@@ -295,6 +302,8 @@ def crop_filter(W: int, H: int, face: dict, zoom: float, anchor: str = "face") -
     ay = fy
     if anchor == "head_top" and face.get("area"):
         ay = max(fy - 0.8 * (face["area"] * W * H) ** 0.5, 0)
+    elif anchor == "chin" and face.get("area"):
+        ay = min(fy + 0.55 * (face["area"] * W * H) ** 0.5, H)
     x0 = min(max(fx - cw / 2, 0), W - cw)
     y0 = min(max(fy - ch * 0.4, 0), H - ch)
     zw, zh = cw / zoom, ch / zoom
@@ -438,8 +447,8 @@ def chunk_items(items: list[dict], cap: dict, font: ImageFont.FreeTypeFont, limi
 
 
 def chunk_end(chunks: list[list[dict]], k: int) -> float:
-    nxt = chunks[k + 1][0]["start"] if k + 1 < len(chunks) else None
-    last = chunks[k][-1]["end"]
+    nxt = min(w["start"] for w in chunks[k + 1]) if k + 1 < len(chunks) else None
+    last = max(w["end"] for w in chunks[k])
     return nxt if nxt is not None and nxt - last < 0.6 else last + 0.25
 
 
@@ -551,16 +560,60 @@ def choose_emphasis(chunks: list[list[dict]], em: dict, cap: dict, f_emph: Image
     return pick
 
 
+def apply_callouts(items: list[dict], callouts: list[dict] | None) -> list[dict]:
+    """Plan "callouts": the said words (e.g. "siete mil") become one caption word with the plan's text ("7,000")
+    that pops in `lead` seconds before it's said (said_at keeps the real time)."""
+    for co in callouts or []:
+        ids = set(co["words"])
+        pos = [k for k, it in enumerate(items) if it["i"] in ids]
+        if not pos:
+            continue
+        a, b = pos[0], pos[-1]
+        items[a:b + 1] = [dict(items[a], show=co["text"], text=co["text"], end=items[b]["end"], callout=True,
+                               said_at=items[a]["start"],
+                               start=round(max(0.0, items[a]["start"] - co.get("lead", 0.4)), 3))]
+    return items
+
+
+def chunk_with_callouts(items: list[dict], callouts: list[dict] | None, cap: dict,
+                        font: ImageFont.FreeTypeFont, limit: float) -> list[list[dict]]:
+    """Normal phrases, except each callout gets its own phrase from_word..through_word, so the big word stays
+    on screen while the words around it are said."""
+    spans = []
+    for co in callouts or []:
+        p = next((k for k, it in enumerate(items) if it.get("callout") and it["i"] == co["words"][0]), None)
+        if p is None:
+            continue
+        a = next((k for k, it in enumerate(items) if it["i"] >= co.get("from_word", co["words"][0])), p)
+        b = max((k for k, it in enumerate(items) if it["i"] <= co.get("through_word", co["words"][-1])), default=p)
+        spans.append((min(a, p), max(b, p)))
+    chunks, k = [], 0
+    for a, b in sorted(spans):
+        if a < k:
+            continue
+        chunks += chunk_items(items[k:a], cap, font, limit)
+        chunks.append(items[a:b + 1])
+        k = b + 1
+    return chunks + chunk_items(items[k:], cap, font, limit)
+
+
 def build_reveal(out_words: list[dict], cap: dict, f_small: ImageFont.FreeTypeFont,
-                 f_emph: ImageFont.FreeTypeFont, lang: str, forced, auto: bool = True) -> list[dict]:
+                 f_emph: ImageFont.FreeTypeFont, lang: str, forced, auto: bool = True,
+                 callouts: list[dict] | None = None, seg_y: dict | None = None) -> list[dict]:
     """Editorial captions: phrases of up to words_per_chunk words that appear word by word; one key word per
     phrase (the plan's "emphasis" word ids, numbers, or the style's auto pick) gets its own big line in the
     emphasis font."""
     em = cap["emphasis"]
     limit = cap["max_line_px"] - 2 * cap["outline_px"]
-    chunks = chunk_items(prep_items(out_words, cap, lang), cap, f_small, limit)
+    items = apply_callouts(prep_items(out_words, cap, lang), callouts)
+    chunks = chunk_with_callouts(items, callouts, cap, f_small, limit)
     keys = choose_emphasis(chunks, em, cap, f_emph, limit, forced, auto) \
         if em["enabled"] and forced != "none" else {}
+    if em["enabled"]:
+        for k, ch in enumerate(chunks):  # a callout is always its phrase's big word
+            j = next((j for j, w in enumerate(ch) if w.get("callout")), None)
+            if j is not None:
+                keys[k] = j
     out = []
     for k, ch in enumerate(chunks):
         e = keys.get(k)
@@ -579,7 +632,8 @@ def build_reveal(out_words: list[dict], cap: dict, f_small: ImageFont.FreeTypeFo
             groups = [("small", ch)]
         hs, he = cap["size"] * 1.08, es * em["line_scale"]
         heights = [he if kind == "emph" else hs for kind, _ in groups]
-        y = cap["y"] - sum(heights) / 2
+        yc = (seg_y or {}).get(ch[0].get("seg"), cap["y"])
+        y = yc - sum(heights) / 2
         lines = []
         for (kind, ws), h in zip(groups, heights):
             shown = [etext(w) if kind == "emph" else w["show"] for w in ws]
@@ -589,9 +643,12 @@ def build_reveal(out_words: list[dict], cap: dict, f_small: ImageFont.FreeTypeFo
                           "y": round(y + h / 2), "size": es if kind == "emph" else cap["size"],
                           "width_px": round(width + 2 * cap["outline_px"])})
             y += h
-        out.append({"start": ch[0]["start"], "end": chunk_end(chunks, k), "words": ch,
+        out.append({"start": min(w["start"] for w in ch), "end": chunk_end(chunks, k), "yc": yc, "words": ch,
                     "text": " ".join(w["show"] for w in ch), "lines": lines,
                     "width_px": max(ln["width_px"] for ln in lines)})
+    for a, b in zip(out, out[1:]):  # captions change height at a cut: don't carry this block into the next shot
+        if a["yc"] != b["yc"]:
+            a["end"] = min(a["end"], max(w["end"] for w in a["words"]) + 0.06)
     return out
 
 
@@ -633,6 +690,29 @@ def wrap_title(text: str, font: ImageFont.FreeTypeFont, max_px: int) -> list[str
         else:
             cur = trial
     return lines + ([cur] if cur else [])
+
+
+def balance_title(text: str, font: ImageFont.FreeTypeFont, max_px: int) -> list[str]:
+    """Same line count as wrap_title, but the breaks are chosen so the longest line is as short as possible
+    (no lone word on line 2: "Tu sitio web no te está trayendo / citas" -> "Tu sitio web no te / está trayendo citas")."""
+    greedy = wrap_title(text, font, max_px)
+    words = []
+    for tok in text.split():  # a separator ("·", "-", "|") stays at the end of the line before, never starts one
+        if words and not any(ch.isalnum() for ch in tok):
+            words[-1] += " " + tok
+        else:
+            words.append(tok)
+    if len(greedy) < 2 or len(greedy) > 3 or len(words) > 16:
+        return greedy
+    from itertools import combinations
+    best, best_w = greedy, max(font.getlength(ln) for ln in greedy)
+    for cuts in combinations(range(1, len(words)), len(greedy) - 1):
+        bounds = (0, *cuts, len(words))
+        lines = [" ".join(words[a:b]) for a, b in zip(bounds, bounds[1:])]
+        w = max(font.getlength(ln) for ln in lines)
+        if w <= max_px and w < best_w - 0.5:
+            best, best_w = lines, w
+    return best
 
 
 # ------------------------------------------------------------------- hook ----
@@ -863,9 +943,28 @@ def write_ass(path: Path, chunks: list[dict], brand: dict, faces: dict, hook: di
     elif hook:
         styles.append(ass_style("Hook", faces["hook"], hk["size"], hk["color"], cap, border=3, outline_px=18,
                                 shadow_px=0, box=hk["box"]))
-        txt = "\\N".join(ass_escape(l) for l in hook["lines"])
-        ev.append(f"Dialogue: 3,{fmt_ass_time(0)},{fmt_ass_time(hk['seconds'])},Hook,,0,0,0,,"
-                  f"{{\\pos(540,{hk['y']})\\fad(0,250)}}{txt}")
+        if hook.get("sections"):
+            # ONE box behind the whole heading (drawn shape), text on top: per-line opaque boxes overlap and
+            # step on 2-line headings and read as two stacked labels. Same 18 px padding as the one-line box.
+            # \an5 centres each line's cell (cell height = font size in ASS) on its y.
+            pad = 18
+            styles.append(ass_style("HookBox", faces["hook"], hk["size"], hk["box"], cap, outline_px=0, shadow_px=0))
+            styles.append(ass_style("HookT", faces["hook"], hk["size"], hk["color"], cap, outline_px=0, shadow_px=0))
+            last = len(hook["sections"]) - 1
+            for k, s in enumerate(hook["sections"]):
+                fade = f"\\fad({0 if k == 0 else 120},{250 if k == last else 80})"
+                t = f"{fmt_ass_time(s['start'])},{fmt_ass_time(s['end'])}"
+                w = max(s["widths"]) + 2 * pad
+                top, bot = s["ys"][0] - hk["size"] / 2 - pad, s["ys"][-1] + hk["size"] / 2 + pad
+                x0, y0, bw, bh = round(540 - w / 2), round(top), round(w), round(bot - top)
+                ev.append(f"Dialogue: 3,{t},HookBox,,0,0,0,,{{\\an7\\pos({x0},{y0})\\p1{fade}}}"
+                          f"m 0 0 l {bw} 0 l {bw} {bh} l 0 {bh}{{\\p0}}")
+                for ln, y in zip(s["lines"], s["ys"]):
+                    ev.append(f"Dialogue: 4,{t},HookT,,0,0,0,,{{\\pos(540,{y}){fade}}}{ass_escape(ln)}")
+        else:
+            txt = "\\N".join(ass_escape(l) for l in hook["lines"])
+            ev.append(f"Dialogue: 3,{fmt_ass_time(0)},{fmt_ass_time(hk['seconds'])},Hook,,0,0,0,,"
+                      f"{{\\pos(540,{hk['y']})\\fad(0,250)}}{txt}")
     write_ass_doc(path, styles, ev)
 
 
@@ -1078,7 +1177,13 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
     capc = brand["caption"]
     zone = capc.get("safe_zone")
     anchor = "face"
-    if zone and capc["y"] == "auto" and capc["mode"] == "reveal":
+    # section titles (hook_title.sections) own the top of the frame and captions sit under the chin, full
+    # frame (never shrink the picture to make room): every punch-in grows around the chin, so the chin stays
+    # put above the captions and the head grows up into the space under the title
+    titled = bool(brand["hook_title"].get("sections"))
+    if titled:
+        anchor = "chin"
+    elif zone and capc["y"] == "auto" and capc["mode"] == "reveal":
         zmax = max(rh["zooms"]) if rhythm else max(1.0, ed["punch_in"] or 1.0)
         for f in faces.values():
             zc = (rh.get("max_face_area", 1.0) / (f["area"] / base_frac)) ** 0.5 if rhythm and f.get("area") else 9.0
@@ -1095,7 +1200,10 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
         face = faces[p["seg"]]
         cap_z = (rh.get("max_face_area", 1.0) / (face["area"] / base_frac)) ** 0.5 if face.get("area") else 9.0
         level = lambda n: max(1.0, min(rh["zooms"][n % len(rh["zooms"])], cap_z))  # noqa: E731
-        if k and ed["punch_in"] and dur >= ed["min_piece_for_punch"]:
+        fixed = clip["segments"][p["seg"]].get("zoom")
+        if fixed:  # the plan sets this segment's zoom (e.g. a talking-head ending in a green-screen reel)
+            zoom = float(fixed)
+        elif k and ed["punch_in"] and dur >= ed["min_piece_for_punch"]:
             if rhythm:
                 z_idx += 1
                 zoom = level(z_idx)
@@ -1103,7 +1211,7 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
                 flip = not flip
                 zoom = ed["punch_in"] if flip else 1.0
         starts = [0]  # sub-shot starts, in frames from the piece start
-        if rhythm:
+        if rhythm and not fixed:
             last = 0.0
             pw = p["words"]
             for a, b in zip(pw, pw[1:]):
@@ -1136,26 +1244,32 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
                 zoom_cuts.append(round(offset + s["f0"] / FPS, 3))
         fade = f"afade=t=in:st=0:d=0.03,afade=t=out:st={max(dur - 0.03, 0):.3f}:d=0.03"
         out_piece = str(work / "pieces" / f"p{k:03d}.mov")
+        # every piece: video from t=0 with exactly `frames` frames, audio exactly `dur` long. A piece whose video
+        # starts a frame late (seeking mid-frame) or runs past its audio makes the concat shift the picture of
+        # every later piece against the sound (seen: 0.27 s off by the end of a spliced source)
+        v_in = f"setpts=PTS-STARTPTS,fps={FPS},tpad=stop_mode=clone:stop_duration=1"
+        a_chain = f"asetpts=PTS-STARTPTS,aresample=48000,apad,atrim=end={dur:.6f},{fade}"
         if len(subs) == 1:
-            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{p['src_start']:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
-                 "-vf", subs[0]["vf"] + f"{gchain},fps={FPS},format=yuv420p",
-                 "-af", f"aresample=48000,{fade}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{p['src_start']:.3f}", "-i", str(src),
+                 "-vf", f"{v_in}," + subs[0]["vf"] + f"{gchain},format=yuv420p", "-frames:v", str(frames),
+                 "-af", a_chain, "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
                  "-c:a", "pcm_s16le", "-ac", "2", out_piece])
         else:
-            fc = [f"[0:v]fps={FPS},split={len(subs)}" + "".join(f"[s{j}]" for j in range(len(subs)))]
+            fc = [f"[0:v]{v_in},split={len(subs)}" + "".join(f"[s{j}]" for j in range(len(subs)))]
             for j, s in enumerate(subs):
                 end = f":end_frame={s['f1']}" if j + 1 < len(subs) else ""
                 fc.append(f"[s{j}]trim=start_frame={s['f0']}{end},setpts=PTS-STARTPTS,{s['vf']}{gchain},"
                           f"format=yuv420p[v{j}]")
             fc.append("".join(f"[v{j}]" for j in range(len(subs))) + f"concat=n={len(subs)}:v=1:a=0[v]")
-            fc.append(f"[0:a]aresample=48000,{fade}[a]")
-            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{p['src_start']:.3f}", "-i", str(src), "-t", f"{dur:.3f}",
+            fc.append(f"[0:a]{a_chain}[a]")
+            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{p['src_start']:.3f}", "-i", str(src),
                  "-filter_complex", ";".join(fc), "-map", "[v]", "-map", "[a]", "-frames:v", str(frames),
                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
                  "-c:a", "pcm_s16le", "-ac", "2", out_piece])
         for i in p["words"]:
             w = words[i]
-            out_words.append({"i": i, "text": w["text"], "start": round(w["start"] - p["src_start"] + offset, 3),
+            out_words.append({"i": i, "seg": p["seg"], "text": w["text"],
+                              "start": round(w["start"] - p["src_start"] + offset, 3),
                               "end": round(min(w["end"], p["src_end"]) - p["src_start"] + offset, 3)})
         if k:
             seams.append(round(offset, 3))
@@ -1211,7 +1325,7 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
         # on tighter shots; half = worst-case block (small + emphasis + small line). With a safe zone that
         # can't hold the block under the chin, the block sits above the head (see anchor above).
         half, margin = reveal_half(cap), 0.06 * cap["size"] + 2
-        if anchor == "head_top":
+        if anchor == "head_top" and not titled:
             place = "above"
             tops = [s["head_top_y"] for s in shots if s.get("head_top_y") is not None]
             cap["y"] = round(max(min(tops) - half - 20 if tops else 0, band["top"] + half + margin))
@@ -1221,6 +1335,10 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
     elif cap["y"] == "auto":  # just under the lowest chin of any shot, inside the safe band
         lo, hi = 1100, band["bottom"] - cap["size"] * 0.6
         cap["y"] = round(min(max(max(chins) + cap["size"] * 0.8, lo), hi)) if chins else 1300
+    else:  # a fixed height (e.g. green-screen: subtitles over the small speaker's head) -> record which side
+        tops = [s["head_top_y"] for s in shots if s.get("head_top_y") is not None]
+        if tops and cap["y"] < statistics.median(tops):
+            place = "above"
     brand = dict(brand, caption=cap)
     fonts_used = {}
 
@@ -1242,10 +1360,38 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
             stress = word_stress(src, [w["i"] for w in out_words], words)
             for w in out_words:
                 w["stress"] = stress.get(w["i"], 0.0)
-        chunks = build_reveal(out_words, cap, cap_font, emph_font, brand["language"], forced, auto)
+        seg_y = {n: s["caption_y"] for n, s in enumerate(clip["segments"]) if s.get("caption_y")}
+        chunks = build_reveal(out_words, cap, cap_font, emph_font, brand["language"], forced, auto,
+                              clip.get("callouts"), seg_y)
     else:
         chunks = build_captions(out_words, cap, cap_font, brand["language"])
     hook = None
+    sections = []
+    if titled and brand["hook_title"]["enabled"]:
+        # clip "titles": [{"at_word": <source word id>, "text": "..."}]: each heading appears as that word is
+        # spoken and stays until the next one (the last until the final word). No "titles" -> hook_title for
+        # the whole reel. The first heading always starts at 0, so it is also the hook. {"text": ""} ends the
+        # heading before it without starting a new one.
+        spec = clip.get("titles") or ([{"at_word": out_words[0]["i"], "text": clip["hook_title"]}]
+                                      if clip.get("hook_title") else [])
+        for t in spec:
+            # the kept word with the nearest id at or after at_word (by id, not by time: a hook moved to
+            # the front has higher ids than the body it opens)
+            ow = min((w for w in out_words if w["i"] >= t["at_word"]), key=lambda w: w["i"], default=None)
+            if ow is None:
+                print(f"{slug}: title '{t['text']}' starts at word {t['at_word']}, after the clip ends; skipped")
+                continue
+            sections.append({"start": round(max(ow["start"] - 0.08, 0.0), 3), "text": t["text"]})
+        sections.sort(key=lambda s: s["start"])
+        if sections:
+            sections[0]["start"] = 0.0
+            for a, b in zip(sections, sections[1:] + [None]):
+                a["end"] = round(b["start"] if b else content_end, 3)
+            # a title with empty text only ends the one before it (e.g. a hook title that leaves after the hook)
+            sections = [s for s in sections if s["end"] - s["start"] >= 0.05 and s["text"].strip()]
+        if sections:
+            clip = dict(clip, hook_title=sections[0]["text"], hook_kind="box")
+            brand = dict(brand, hook_title=dict(brand["hook_title"], seconds=sections[0]["end"]))
     hk = brand["hook_title"]
     hook_note = None
     if clip.get("hook_title") and hk["enabled"]:
@@ -1288,10 +1434,26 @@ def build(plan: dict, clip: dict, brand: dict, words: list[dict]) -> None:
             n = len(hook["lines"])
             hook["boxes"] = [{"text": ln, "y": round(hk["y"] + (j - (n - 1) / 2) * hk["size"]), "size": hk["size"],
                               "width_px": round(hfont.getlength(ln)) + 36} for j, ln in enumerate(hook["lines"])]
+            if sections:  # balanced breaks; the LAST line sits at hk["y"], so every heading clears the head alike
+                hook["sections"], hook["boxes"] = [], []
+                for s in sections:
+                    ls = balance_title(" ".join(hook_parts(s["text"], hk["uppercase"])), hfont, hk["max_line_px"] - 36)
+                    # a separator ("·", "|", "-") left at a line break reads as noise: drop it there
+                    ls = [re.sub(r"\s+[^\w\s]+$", "", ln) for ln in ls[:-1]] + ls[-1:]
+                    ys = [round(hk["y"] - (len(ls) - 1 - j) * hk["size"] * 1.06) for j in range(len(ls))]
+                    ws = [round(hfont.getlength(ln)) for ln in ls]
+                    hook["sections"].append(dict(s, lines=ls, ys=ys, widths=ws))
+                    # one shared box per heading: every line reports the box's full width
+                    hook["boxes"] += [{"text": ln, "y": y, "size": hk["size"], "width_px": max(ws) + 36,
+                                       "start": s["start"], "end": s["end"]} for ln, y in zip(ls, ys)]
+                hook["lines"] = max((s["lines"] for s in hook["sections"]), key=len)
+                hook_note = (f"{len(sections)} section title(s): "
+                             + " | ".join(f"{s['start']:.1f}s {s['text']}" for s in sections))
     srt_chunks = chunks
-    if place == "above" and hook:
+    hook_bot = max((b["y"] + b["size"] * 0.6 for b in hook.get("boxes") or []), default=0) if hook else 0
+    if place == "above" and hook and cap["y"] - (reveal_half(cap) if cap["mode"] == "reveal" else cap["size"]) < hook_bot + 60:
         # captions above the head share the top of the frame with the hook: the hook has it to itself, and
-        # captions start when it clears (the .srt keeps every word)
+        # captions start when it clears (the .srt keeps every word). Not when they sit well below it.
         hold, kept = hk["seconds"], []
         for c in chunks:
             if c["end"] > hold + 0.05:

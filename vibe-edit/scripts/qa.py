@@ -223,33 +223,43 @@ def main() -> None:
     if wide:
         notes.append(f"{len(wide)} line(s) wider than {max_w}px: {wide[:3]}")
         st = "FAIL"
-    cap_top = min(ln["y"] - ln["size"] * 0.6 for ln in lines) if lines else m["caption_y"]
-    cap_bot = max(ln["y"] + ln["size"] * 0.6 for ln in lines) if lines else m["caption_y"]
     cutaways = m.get("broll") or []
     shots = [p for p in (m.get("shots") or m["pieces"])
              if not any(b["start"] <= p["out_start"] and p["out_end"] <= b["end"] for b in cutaways)]
-    if m.get("caption_place") == "above":
-        # captions above the head: covering the brow/eyes is a problem, grazing the hair is only noted
-        on_head = [p for p in shots if p.get("head_top_y") is not None and cap_bot > p["head_top_y"] + 5]
-        on_eyes = [p for p in on_head if p.get("face_top_y") is None or cap_bot > p["face_top_y"]]
-        if on_eyes:
-            notes.append(f"captions overlap the face in {len(on_eyes)} shot(s) "
-                         f"(caption bottom {cap_bot:.0f}px, brow {min(p['face_top_y'] for p in on_eyes)}px)")
-            st = "WARN" if st == "PASS" else st
-        elif on_head:
-            notes.append(f"caption block grazes the hair in {len(on_head)} shot(s), face clear")
-    else:
-        on_face = [p for p in shots if p.get("chin_y") and cap_top < p["chin_y"] - 5]
+    # per shot, only the caption lines on screen during it (captions can change height mid-clip, e.g. a
+    # talking-head ending in a green-screen reel); a block centred above the head is checked against the brow,
+    # one below it against the chin/mouth
+    on_head, on_eyes, on_face, on_mouth = [], [], [], []
+    for p in shots:
+        ls = [ln for ln in lines if "start" not in ln or (ln["start"] < p["out_end"] and ln["end"] > p["out_start"])]
+        if not ls:
+            continue
+        top = min(ln["y"] - ln["size"] * 0.6 for ln in ls)
+        bot = max(ln["y"] + ln["size"] * 0.6 for ln in ls)
+        above = p.get("head_top_y") is not None and (top + bot) / 2 < p["head_top_y"]
+        if above and bot > p["head_top_y"] + 5:
+            on_head.append((p, bot))
+            if p.get("face_top_y") is None or bot > p["face_top_y"]:
+                on_eyes.append((p, bot))
+        elif not above and p.get("chin_y") and top < p["chin_y"] - 5:
+            on_face.append((p, top))
+            if p.get("mouth_y") is None or top < p["mouth_y"]:
+                on_mouth.append((p, top))
+    if on_eyes:
+        notes.append(f"captions overlap the face in {len(on_eyes)} shot(s) (caption bottom "
+                     f"{max(b for _, b in on_eyes):.0f}px, brow {min(p['face_top_y'] or 0 for p, _ in on_eyes)}px)")
+        st = "WARN" if st == "PASS" else st
+    elif on_head:
+        notes.append(f"caption block grazes the hair in {len(on_head)} shot(s), face clear")
+    if on_mouth:
         # mouth_y (newer builds): covering the mouth is a real problem; touching the chin on a punched-in
         # shot is normal for close-up reels and is only noted
-        on_mouth = [p for p in on_face if p.get("mouth_y") is None or cap_top < p["mouth_y"]]
-        if on_mouth:
-            notes.append(f"captions overlap the chin/mouth in {len(on_mouth)} shot(s) "
-                         f"(caption top {cap_top:.0f}px, chin {max(p['chin_y'] for p in on_mouth)}px)")
-            st = "WARN" if st == "PASS" else st
-        elif on_face:
-            notes.append(f"caption block touches the chin in {len(on_face)} punched-in shot(s), mouth clear "
-                         f"(caption top {cap_top:.0f}px, chin up to {max(p['chin_y'] for p in on_face)}px)")
+        notes.append(f"captions overlap the chin/mouth in {len(on_mouth)} shot(s) (caption top "
+                     f"{min(t for _, t in on_mouth):.0f}px, chin {max(p['chin_y'] for p, _ in on_mouth)}px)")
+        st = "WARN" if st == "PASS" else st
+    elif on_face:
+        notes.append(f"caption block touches the chin in {len(on_face)} shot(s), mouth clear (caption top "
+                     f"{min(t for _, t in on_face):.0f}px, chin up to {max(p['chin_y'] for p, _ in on_face)}px)")
     inside = lambda b: zone["top"] <= b["y"] - b["size"] * 0.6 and b["y"] + b["size"] * 0.6 <= zone["bottom"]  # noqa: E731
     out_band = sorted({ln["y"] for ln in lines if not inside(ln)})
     if out_band:
